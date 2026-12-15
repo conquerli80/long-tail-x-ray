@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Long-Tail X-Ray — Solana liquidity & dilution radar</title>
+<style>
+body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;margin:0;background:#0b1020;color:#eef2ff}
+main{max-width:1080px;margin:auto;padding:28px 18px 60px} h1{font-size:34px;margin:8px 0}
+.sub{color:#aab6d3;max-width:760px;line-height:1.55}.card{background:#141b33;border:1px solid #26325c;border-radius:16px;padding:18px;margin:16px 0}
+button,input,select{background:#0e1530;color:#fff;border:1px solid #3a4a7d;border-radius:10px;padding:10px 12px}
+button{cursor:pointer;background:#315efb;border-color:#315efb;font-weight:650}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:9px 7px;border-bottom:1px solid #26325c;text-align:right}th:first-child,td:first-child{text-align:left}
+.badge{padding:3px 8px;border-radius:999px;background:#24335f}.good{color:#5eeaa0}.warn{color:#ffd166}.bad{color:#ff7b8a}
+small{color:#93a2c4;line-height:1.5}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+</style></head><body><main>
+<div class="badge">Long Tail · Analytics, Data &amp; Media</div>
+<h1>Long-Tail X-Ray</h1>
+<p class="sub">Price charts hide the two risks that hurt Solana long-tail holders most: thin liquidity and future token dilution. This radar scores both from live Coingecko market data, then checks live Solana network and wallet state over public RPC. Research only — not investment advice.</p>
+<p><small>Price data provided by <a href="https://www.coingecko.com?utm_source=long-tail-x-ray&amp;utm_medium=referral" style="color:#8fb3ff">Coingecko</a>.</small></p>
+
+<section class="card"><div class="row">
+<button id="load">Load live Solana ecosystem</button>
+<label>Show <select id="filter"><option value="all">all scored</option><option value="watch">watchlist quality</option><option value="danger">highest risk</option></select></label>
+<span id="status"><small>Coingecko keyless endpoint · Solana mainnet-beta RPC</small></span></div>
+<div id="summary" style="margin-top:14px"></div>
+<div style="overflow:auto"><table><thead><tr><th>Token</th><th>Price</th><th>24h</th><th>Market cap</th><th>Vol / MCap</th><th>FDV / MCap</th><th>Liquidity</th><th>Dilution risk</th><th>X-Ray</th></tr></thead><tbody id="rows"></tbody></table></div>
+<small>Scoring is transparent and reproducible: liquidity rewards 24h volume relative to market cap; dilution penalises fully-diluted valuation far above market cap; momentum is capped so a one-day pump cannot mask structural risk. Missing FDV is shown as unknown, never invented. Stablecoins, wrapped/bridged assets, liquid-staking tokens and tokenised funds are excluded because their pegged or underlying-asset structure would distort a long-tail risk ranking.</small>
+</section>
+
+<section class="card"><h2>Solana live check</h2><div class="row"><button id="chain">Check network</button><span id="chainOut"></span></div>
+<p><small>Uses Solana JSON-RPC <code>getHealth</code>, <code>getEpochInfo</code> and <code>getRecentPerformanceSamples</code>.</small></p>
+<div class="row"><input id="wallet" size="46" placeholder="Public Solana wallet address (read-only)"><button id="checkWallet">Check wallet</button><span id="walletOut"></span></div>
+<p><small>Read-only <code>getBalance</code> + token-account count. Never enter a seed phrase or private key.</small></p></section>
+
+<section class="card"><h2>Shareable brief</h2><button id="briefBtn">Generate brief from loaded data</button>
+<pre id="brief" style="white-space:pre-wrap;line-height:1.55"></pre></section>
+</main>
+<script>
+const $=id=>document.getElementById(id); let scored=[];
+const fmt$=n=>n==null?'—':'$'+Intl.NumberFormat('en',{notation:'compact',maximumFractionDigits:2}).format(n);
+const pct=n=>n==null?'—':n.toFixed(2)+'%';
+function score(c){
+  const volRatio=c.market_cap?c.total_volume/c.market_cap:null;
+  const fdvRatio=(c.market_cap&&c.fully_diluted_valuation)?c.fully_diluted_valuation/c.market_cap:null;
+  // 0-45 liquidity: log scale, 10% daily turnover earns most points
+  const liquidity=volRatio==null?0:Math.max(0,Math.min(45,45*(Math.log10(volRatio*100+1)/Math.log10(11))));
+  // 0-40 dilution safety: FDV=MCap is safest; >=5x earns near zero. Unknown = neutral-low 12.
+  const dilution=fdvRatio==null?12:Math.max(0,Math.min(40,40-(Math.log2(Math.max(1,fdvRatio))*13)));
+  // 0-15 capped momentum quality: penalise extreme moves either way
+  const ch=c.price_change_percentage_24h||0;
+  const momentum=Math.max(0,15-Math.min(15,Math.abs(ch)/4));
+  return {...c,volRatio,fdvRatio,liquidity,dilution,momentum,xray:Math.round(liquidity+dilution+momentum)};
+}
+const excludedSymbols=new Set(['usdt','usdc','usds','usde','susde','usdg','usyc','pyusd','usdy','buidl','usd1','paxg','ousd','usdgo','ustb','sofid','jaaa','syrupusdc','eurc','wsol','wbtc','cbbtc','jitosol','bnsol','msol','jupsol','hsol','dcsol','compasssol']);
+function isExcluded(c){
+  const name=(c.name||'').toLowerCase();
+  return excludedSymbols.has((c.symbol||'').toLowerCase()) ||
+    /wrapped|bridged|staked sol|liquid stak|government securities|treasury|money market|aaa clo|tokenized fund|tokenised fund/.test(name);
+}
+async function load(){
+  $('status').textContent='Loading Coingecko…';
+  const url='https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&category=solana-ecosystem&order=market_cap_desc&per_page=100&page=1&sparkline=false&price_change_percentage=24h';
+  const r=await fetch(url,{headers:{accept:'application/json'}});
+  if(!r.ok) throw new Error('Coingecko HTTP '+r.status+' — keyless rate limit may apply; try again later or use a free Demo key in a local deployment.');
+  const data=await r.json();
+  const eligible=data.filter(c=>c.market_cap>0&&c.total_volume>0&&!isExcluded(c));
+  const excluded=data.length-eligible.length;
+  // Long tail = skip the 5 largest eligible ecosystem assets after removing pegged/wrapped/fund assets.
+  scored=eligible.slice(5).map(score).sort((a,b)=>b.xray-a.xray);
+  $('status').textContent='Live · '+scored.length+' long-tail tokens scored · '+excluded+' pegged/wrapped/fund or zero-volume assets excluded · '+new Date().toLocaleString();
+  render();
+}
+function render(){
+  const f=$('filter').value;
+  let list=scored; if(f==='watch')list=scored.filter(c=>c.xray>=65); if(f==='danger')list=[...scored].sort((a,b)=>a.xray-b.xray).slice(0,20);
+  $('rows').innerHTML=list.slice(0,50).map(c=>`<tr><td><b>${c.name}</b> <small>${c.symbol.toUpperCase()} · #${c.market_cap_rank??'—'}</small></td><td>${fmt$(c.current_price)}</td><td class="${(c.price_change_percentage_24h||0)>=0?'good':'bad'}">${pct(c.price_change_percentage_24h)}</td><td>${fmt$(c.market_cap)}</td><td>${c.volRatio==null?'—':(c.volRatio*100).toFixed(2)+'%'}</td><td>${c.fdvRatio==null?'unknown':c.fdvRatio.toFixed(2)+'×'}</td><td>${c.liquidity.toFixed(0)}/45</td><td>${c.dilution.toFixed(0)}/40</td><td><span class="badge ${c.xray>=65?'good':c.xray>=45?'warn':'bad'}">${c.xray}</span></td></tr>`).join('');
+  if(scored.length){const med=scored[Math.floor(scored.length/2)].xray;const unknown=scored.filter(c=>c.fdvRatio==null).length;
+  $('summary').innerHTML=`<b>Insight:</b> median X-Ray score is <b>${med}/100</b>. ${unknown} of ${scored.length} tokens publish no FDV in this feed, so their dilution risk is flagged unknown rather than assumed safe. Top scored: <b>${scored[0].name}</b> (${scored[0].xray}).`;}
+}
+async function rpc(method,params=[]){
+  const r=await fetch('https://api.mainnet-beta.solana.com',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
+  const j=await r.json(); if(j.error)throw new Error(j.error.message); return j.result;
+}
+$('load').onclick=()=>load().catch(e=>$('status').textContent=e.message);
+$('filter').onchange=render;
+$('chain').onclick=async()=>{try{const [h,e,s]=await Promise.all([rpc('getHealth'),rpc('getEpochInfo'),rpc('getRecentPerformanceSamples',[1])]);
+  const tps=s[0]?Math.round(s[0].numTransactions/s[0].samplePeriodSecs):'—';
+  $('chainOut').textContent=`Health: ${h} · Epoch ${e.epoch} · Slot ${e.absoluteSlot.toLocaleString()} · ~${tps.toLocaleString()} TPS (latest sample)`;}catch(e){$('chainOut').textContent=e.message}};
+$('checkWallet').onclick=async()=>{try{const a=$('wallet').value.trim(); if(a.length<32)throw new Error('Enter a public Solana address.');
+  const [bal,tok]=await Promise.all([rpc('getBalance',[a]),rpc('getTokenAccountsByOwner',[a,{programId:'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'},{encoding:'jsonParsed'}])]);
+  $('walletOut').textContent=`${(bal.value/1e9).toFixed(4)} SOL · ${tok.value.length} SPL token accounts (read-only)`;}catch(e){$('walletOut').textContent=e.message}};
+$('briefBtn').onclick=()=>{if(!scored.length){$('brief').textContent='Load live data first.';return;}
+  const top=scored.slice(0,3).map(c=>`${c.name} (${c.xray}/100, vol/mcap ${(c.volRatio*100).toFixed(2)}%, FDV/mcap ${c.fdvRatio?c.fdvRatio.toFixed(2)+'×':'unknown'})`).join('; ');
+  const risk=[...scored].sort((a,b)=>a.xray-b.xray).slice(0,3).map(c=>`${c.name} (${c.xray}/100)`).join('; ');
+  $('brief').textContent=`Solana Long-Tail X-Ray — ${new Date().toISOString().slice(0,10)}\nStrongest liquidity/dilution profiles: ${top}.\nWeakest profiles: ${risk}.\nMethod: Coingecko Solana-ecosystem markets; liquidity = volume/market cap, dilution = FDV/market cap, capped 24h momentum. Price data provided by Coingecko. Research only, not investment advice.`;};
+if(typeof module!=='undefined')module.exports={score,isExcluded};
+</script></body></html>
