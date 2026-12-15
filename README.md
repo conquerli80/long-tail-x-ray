@@ -2,7 +2,7 @@
 
 A Solana long-tail liquidity and dilution radar built for **Long Tail: a Coingecko API Hackathon on Solana** (1–15 Dec 2026), in the **Analytics, Data & Media** track.
 
-**Live demo:** https://conquerli80.github.io/long-tail-x-ray/
+**Live demo:** https://htmlpreview.github.io/?https://github.com/conquerli80/long-tail-x-ray/blob/main/index.html
 
 **Demo video:** TO_BE_ADDED
 
